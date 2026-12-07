@@ -389,6 +389,8 @@ const CONFIG = {
         {key:"city",       label:"City / location", type:"text"},
         {key:"website",    label:"Website", type:"url"},
         {key:"monthlyFee", label:"Monthly fee ($)", type:"money"},
+        {key:"billingEmail", label:"Billing email (auto invoices go here)", type:"text", hint:"ap@client.com, owner@client.com"},
+        {key:"autoBilling", label:"Auto-bill monthly", type:"bool"},
         {key:"clientSince",label:"Client since", type:"date"},
         {key:"source",     label:"How we found them", type:"text"},
         {key:"projUpfront",label:"Projected upfront ($)", type:"money"},
@@ -465,7 +467,11 @@ const CONFIG = {
         {key:"engagement",   label:"Engagement", type:"text", auto:true},
         {key:"qty",          label:"Qty", type:"number", auto:true},
         {key:"tax",          label:"Tax ($)", type:"money", auto:true},
-        {key:"terms",        label:"Terms", type:"textarea", auto:true, full:true}
+        {key:"terms",        label:"Terms", type:"textarea", auto:true, full:true},
+        {key:"approvalStatus",label:"Auto-billing status", type:"text", auto:true},
+        {key:"approvedBy",   label:"Approved by", type:"text", auto:true},
+        {key:"sentTo",       label:"Emailed to", type:"text", auto:true},
+        {key:"sendError",    label:"Last send problem", type:"text", auto:true}
       ]
     },
     distributions:{
@@ -482,14 +488,15 @@ const CONFIG = {
     },
     activities:{
       label:"Activity", plural:"Activity", icon:"≡", titleField:"title",
-      listColumns:["date","title","kind","relatedLabel"],
+      listColumns:["date","title","kind","source","relatedLabel"],
       fields:[
         {key:"title", label:"What happened", type:"text", required:true, full:true},
         {key:"kind",  label:"Type", type:"select", list:"activityKinds"},
         {key:"date",  label:"Date", type:"date", required:true},
         {key:"relCompanyId", label:"Related company", type:"relation", rel:"companies"},
         {key:"relProjectId", label:"Related project", type:"relation", rel:"projects"},
-        {key:"body",  label:"Detail", type:"textarea", full:true}
+        {key:"body",  label:"Detail", type:"textarea", full:true},
+        {key:"source", label:"Source", type:"text", auto:true}
       ]
     }
   },
@@ -522,12 +529,14 @@ let sb = null, sessionEmail = "";
 const KEY_TO_DB = {
   companies:{monthlyFee:"monthly_fee", clientSince:"client_since", nextStep:"next_step",
              projUpfront:"proj_upfront", projMonthly:"proj_monthly",
-             expectedClose:"expected_close"},
+             expectedClose:"expected_close", billingEmail:"billing_email", autoBilling:"auto_billing"},
   contacts:{companyId:"company_id"},
   projects:{companyId:"company_id", startDate:"start_date", dueDate:"due_date",
             upfrontPrice:"upfront_price", monthlyPrice:"monthly_price", splitLg:"split_lg"},
   invoices:{companyId:"company_id", projectId:"project_id", dueDate:"due_date", paidDate:"paid_date",
-            invoiceNo:"invoice_no", servicePeriod:"service_period", splitLg:"split_lg"},
+            invoiceNo:"invoice_no", servicePeriod:"service_period", splitLg:"split_lg",
+            approvalStatus:"approval_status", approvedBy:"approved_by", sentTo:"sent_to", sendError:"send_error",
+            billAnchorDay:"bill_anchor_day"},
   expenses:{},
   distributions:{projectId:"project_id"},
   activities:{relCompanyId:"rel_company_id", relProjectId:"rel_project_id"},
@@ -535,7 +544,11 @@ const KEY_TO_DB = {
 };
 const TABLES = ["companies","contacts","projects","invoices","expenses","distributions","activities","settings"];
 const NUMERIC = new Set(["monthly_fee","amount","upfront_price","monthly_price",
-                         "proj_upfront","proj_monthly","qty","tax","split_lg"]);
+                         "proj_upfront","proj_monthly","qty","tax","split_lg","bill_anchor_day"]);
+/* Written only by the billing + mail functions — never sent back from a form save,
+   so an edit here can't undo an approval or a send that happened meanwhile. */
+const SERVER_ONLY = new Set(["auto","approval_status","approval_requested_at","approved_by","approved_at","sent_at",
+  "sent_to","send_error","reminder_sent_at","source","internet_message_id","from_address"]);
 const DATEY   = new Set(["client_since","date","start_date","due_date","expected_close","paid_date"]);
 const UUIDY   = new Set(["company_id","project_id","rel_company_id","rel_project_id"]);
 
@@ -544,6 +557,7 @@ function toDb(o,rec){
   Object.entries(rec).forEach(([k,v])=>{
     if(k==="id"||k==="recurring"||v===undefined) return;
     const dk=m[k]||k;
+    if(SERVER_ONLY.has(dk)) return;
     /* Postgres rejects "" for numeric and date columns — send null instead */
     out[dk] = ((NUMERIC.has(dk)||DATEY.has(dk)||UUIDY.has(dk)) && (v===""||v===null)) ? null : v;
   });
@@ -808,6 +822,7 @@ function parseHash(){
   const p=h.split("/").filter(Boolean);
   if(!p.length) return {view:"dashboard"};
   if(p[0]==="projections") return {view:"projections"};
+  if(p[0]==="inbox") return {view:"inbox"};
   if(p[0]==="distributions"&&!p[1]) return {view:"distributions",obj:"distributions"};
   if(CONFIG.objects[p[0]]) return p[1]?{view:"detail",obj:p[0],id:p[1]}:{view:"list",obj:p[0]};
   return {view:"dashboard"};
@@ -820,17 +835,149 @@ function render(){
   if(route.view==="dashboard") v.innerHTML=warn+viewDashboard();
   else if(route.view==="projections"){ v.innerHTML=warn+viewProjections(); bindChart(); }
   else if(route.view==="distributions"){ v.innerHTML=warn+viewDistributions(); bindDistControls(); }
+  else if(route.view==="inbox") v.innerHTML=warn+viewInbox();
   else if(route.view==="list") v.innerHTML=warn+viewList(route.obj);
   else v.innerHTML=warn+viewDetail(route.obj,route.id);
   window.scrollTo(0,0); bindListControls();
 }
 window.addEventListener("hashchange",render);
 
+/* ========================== INBOX (sales@ + info@) ========================
+   mail_messages is filled every 5 min by the mail-sync function (Graph, read-
+   only). Sending goes through the mail-send function, which only ever sends
+   as sales@ or info@ and adds the Outlook signature. */
+const MAIL_FN = SUPABASE_URL + "/functions/v1/mail-send";
+const inboxState = { box:"all", folder:"inbox", q:"", rows:[], open:null, canSend:null, loading:false };
+async function mailFn(payload){
+  const {data:{session}} = await sb.auth.getSession();
+  const r = await fetch(MAIL_FN, { method:"POST", headers:{ "Content-Type":"application/json", apikey:SUPABASE_KEY,
+    Authorization:"Bearer "+(session?session.access_token:"") }, body:JSON.stringify(payload) });
+  const j = await r.json().catch(()=>({ok:false,error:"HTTP "+r.status}));
+  if(!r.ok && j.ok!==false) j.ok=false;
+  return j;
+}
+async function loadInbox(){
+  inboxState.loading=true; drawInbox();
+  let q = sb.from("mail_messages").select("id,mailbox,folder,subject,from_name,from_address,to_recipients,received_at,is_read,has_attachments,body_preview,company_id,classified")
+    .eq("deleted",false).eq("folder",inboxState.folder).order("received_at",{ascending:false}).limit(200);
+  if(inboxState.box!=="all") q=q.eq("mailbox",inboxState.box);
+  const {data,error} = await q;
+  inboxState.loading=false;
+  if(error){ dbErr(error,"load the inbox"); inboxState.rows=[]; } else inboxState.rows=data||[];
+  if(inboxState.canSend===null) mailFn({mode:"status"}).then(s=>{ inboxState.canSend=!!(s&&s.canSend); drawInbox(); });
+  drawInbox();
+}
+function viewInbox(){ setTimeout(loadInbox,0); return `<div id="inboxRoot"></div>`; }
+function mailWho(m){ return m.folder==="sent" ? "To: "+((m.to_recipients||[]).map(r=>r.name||r.address).join(", ")||"—") : (m.from_name||m.from_address||"—"); }
+function mailWhen(ts){ if(!ts) return ""; const d=new Date(ts), now=new Date();
+  return d.toDateString()===now.toDateString() ? d.toLocaleTimeString("en-US",{hour:"numeric",minute:"2-digit"}) : d.toLocaleDateString("en-US",{month:"short",day:"numeric"}); }
+function drawInbox(){
+  const root=document.getElementById("inboxRoot"); if(!root) return;
+  const s=inboxState, ql=s.q.trim().toLowerCase();
+  const rows=s.rows.filter(m=>!ql||[m.subject,m.from_name,m.from_address,m.body_preview].join(" ").toLowerCase().includes(ql));
+  const coName=id=>{ const c=id&&store.get("companies",id); return c?c.name:""; };
+  root.innerHTML=`
+  <div class="detail-head"><div class="detail-title"><h2>Inbox</h2><div class="spacer"></div>
+    <button class="btn btn-sm" onclick="loadInbox()">Refresh</button>
+    <button class="btn btn-sm btn-primary" onclick="openCompose()">New email</button></div></div>
+  ${s.canSend===false?`<div class="card" style="margin-bottom:14px;border-color:rgba(217,164,65,.35)"><b style="color:var(--amber)">Sending isn't switched on yet.</b>
+    <span class="dim">Reading works. To send from here, grant the <b>Mail.Send</b> application permission (admin consent) on the "Aflowgent Mail Agent Dev" app in Microsoft Entra.</span></div>`:""}
+  <div class="filters">
+    <select onchange="inboxState.box=this.value;loadInbox()">${["all","sales@aflowgent.com","info@aflowgent.com"].map(b=>`<option value="${b}" ${s.box===b?"selected":""}>${b==="all"?"Both inboxes":b}</option>`).join("")}</select>
+    <select onchange="inboxState.folder=this.value;loadInbox()"><option value="inbox" ${s.folder==="inbox"?"selected":""}>Inbox</option><option value="sent" ${s.folder==="sent"?"selected":""}>Sent</option></select>
+    <input placeholder="Search mail…" value="${esc(s.q)}" oninput="inboxState.q=this.value;drawInbox();this.focus();this.setSelectionRange(this.value.length,this.value.length)">
+    <div class="spacer"></div><span class="result-count">${s.loading?"Loading…":rows.length+" messages · syncs every 5 min"}</span></div>
+  <div class="card" style="padding:0"><table><tbody>
+    ${rows.map(m=>`<tr onclick="openMail('${m.id}')">
+      <td style="width:26%"><div class="${m.is_read||m.folder==="sent"?"":"strong"}">${esc(mailWho(m))}</div>
+        <div class="dim">${esc(m.mailbox.split("@")[0])}@${coName(m.company_id)?" · "+esc(coName(m.company_id)):""}</div></td>
+      <td><div class="${m.is_read||m.folder==="sent"?"":"strong"}">${esc(m.subject||"(no subject)")}${m.has_attachments?' <span class="chip">📎</span>':""}</div>
+        <div class="dim" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:560px">${esc(m.body_preview||"")}</div></td>
+      <td class="dim num" style="width:80px;text-align:right">${mailWhen(m.received_at)}</td></tr>`).join("")
+      || `<tr><td colspan="3"><div class="empty">${s.loading?"Loading…":"No messages here yet."}</div></td></tr>`}
+  </tbody></table></div>`;
+}
+async function openMail(id){
+  const {data:m,error}=await sb.from("mail_messages").select("*").eq("id",id).single();
+  if(error||!m) return dbErr(error||{},"open that email");
+  inboxState.open=m;
+  const rc=a=>(a||[]).map(r=>esc(r.name?`${r.name} <${r.address}>`:r.address)).join(", ");
+  const doc=`<!doctype html><meta charset="utf-8"><base target="_blank"><style>body{font:14px/1.5 -apple-system,Segoe UI,Arial,sans-serif;color:#222;background:#fff;margin:14px;word-wrap:break-word}img{max-width:100%;height:auto}</style>`+
+    (m.body_html||`<pre style="white-space:pre-wrap">${esc(m.body_preview||"")}</pre>`);
+  $("#modalRoot").innerHTML=`
+  <div class="overlay" onclick="if(event.target===this)closeModal()">
+    <div class="modal" style="max-width:820px">
+      <div class="modal-head"><h3 style="overflow:hidden;text-overflow:ellipsis">${esc(m.subject||"(no subject)")}</h3><div class="spacer"></div>
+        <button class="btn btn-sm btn-ghost" onclick="closeModal()">✕</button></div>
+      <div class="modal-body">
+        <div class="dim" style="font-size:12.5px;line-height:1.7;margin-bottom:10px">
+          <div><b>From</b> ${esc(m.from_name||"")} &lt;${esc(m.from_address||"")}&gt;</div>
+          <div><b>To</b> ${rc(m.to_recipients)}${(m.cc_recipients||[]).length?` · <b>Cc</b> ${rc(m.cc_recipients)}`:""}</div>
+          <div><b>${m.folder==="sent"?"Sent":"Received"}</b> ${m.received_at?new Date(m.received_at).toLocaleString("en-US"):""} · ${esc(m.mailbox)}
+            ${m.web_link?` · <a href="${esc(m.web_link)}" target="_blank" rel="noopener">Open in Outlook</a>`:""}</div></div>
+        <iframe id="mailFrame" sandbox="allow-popups allow-popups-to-escape-sandbox" style="width:100%;height:440px;border:1px solid var(--border);border-radius:8px;background:#fff"></iframe>
+      </div>
+      <div class="modal-foot">
+        ${m.folder==="inbox"?`<button class="btn" onclick="openCompose('reply')">Reply</button><button class="btn" onclick="openCompose('replyAll')">Reply all</button>`:""}
+        <button class="btn" onclick="openCompose('forward')">Forward</button>
+        <button class="btn btn-primary" onclick="closeModal()">Done</button></div>
+    </div></div>`;
+  document.getElementById("mailFrame").srcdoc=doc;
+}
+function openCompose(mode){
+  mode=mode||"compose"; const m=inboxState.open;
+  const isReply=mode==="reply"||mode==="replyAll";
+  const from=isReply?m.mailbox:(inboxState.box!=="all"?inboxState.box:"sales@aflowgent.com");
+  const subj=mode==="forward"?"Fw: "+(m.subject||""):(isReply?"":"");
+  const fwd=mode==="forward"?`\n\n---------- Forwarded message ----------\nFrom: ${m.from_name||""} <${m.from_address||""}>\nSubject: ${m.subject||""}\n\n${m.body_preview||""}`:"";
+  $("#modalRoot").innerHTML=`
+  <div class="overlay" onclick="if(event.target===this)closeModal()">
+    <div class="modal" style="max-width:680px">
+      <div class="modal-head"><h3>${isReply?(mode==="replyAll"?"Reply all":"Reply")+": "+esc(m.subject||""):(mode==="forward"?"Forward":"New email")}</h3><div class="spacer"></div>
+        <button class="btn btn-sm btn-ghost" onclick="closeModal()">✕</button></div>
+      <div class="modal-body"><div class="form-grid">
+        <div class="field"><label>From</label>${isReply?`<input value="${esc(from)}" disabled>`:
+          `<select id="mFrom">${ALLOWED.map(a=>`<option ${a===from?"selected":""}>${a}</option>`).join("")}</select>`}</div>
+        <div class="field"><label>To${isReply?" (blank = Outlook's default)":""}</label><input id="mTo" placeholder="${isReply?esc(m.from_address||""):"name@company.com, …"}"></div>
+        <div class="field full"><label>Cc</label><input id="mCc" placeholder="optional"></div>
+        ${isReply?"":`<div class="field full"><label>Subject</label><input id="mSubj" value="${esc(subj)}"></div>`}
+        <div class="field full"><label>Message</label><textarea id="mBody" style="min-height:200px">${esc(fwd)}</textarea>
+          <div class="dim" style="font-size:11.5px;margin-top:5px">Your Aflowgent signature (with the Book a meeting link) is added automatically.${isReply?" The original message is quoted below it.":""}</div></div>
+      </div></div>
+      <div class="modal-foot"><span id="mErr" class="dim" style="margin-right:auto;color:var(--danger)"></span>
+        <button class="btn" onclick="closeModal()">Cancel</button>
+        <button class="btn btn-primary" id="mSend" onclick="sendCompose('${mode}')">Send</button></div>
+    </div></div>`;
+}
+async function sendCompose(mode){
+  const list=v=>v.split(/[,;\s]+/).map(s=>s.trim()).filter(s=>/@.+\./.test(s));
+  const body=$("#mBody").value.trim(); if(!body){ $("#mErr").textContent="Write a message first."; return; }
+  const html=body.split(/\n{2,}/).map(p=>"<p>"+esc(p).replace(/\n/g,"<br>")+"</p>").join("");
+  const isReply=mode==="reply"||mode==="replyAll";
+  const payload=isReply?{mode,messageId:inboxState.open.id,to:list($("#mTo").value),cc:list($("#mCc").value),html}
+    :{mode:"compose",from:$("#mFrom").value,to:list($("#mTo").value),cc:list($("#mCc").value),subject:$("#mSubj").value,html};
+  if(!isReply&&!payload.to.length){ $("#mErr").textContent="Add at least one recipient."; return; }
+  const b=$("#mSend"); b.disabled=true; b.textContent="Sending…";
+  const r=await mailFn(payload);
+  if(r.ok){ closeModal(); toast("Sent from "+(r.from||payload.from)); }
+  else { b.disabled=false; b.textContent="Send"; $("#mErr").textContent=r.error||"Couldn't send."; }
+}
+
+async function approveInvoice(id,hold){
+  const {data,error}=await sb.rpc(hold?"invoice_hold_dashboard":"invoice_approve_dashboard",{p_id:id});
+  if(error) return dbErr(error,hold?"hold the invoice":"approve the invoice");
+  toast(data.ok?data.message:data.error,data.ok?"":"warn");
+  const {data:row}=await sb.from("invoices").select("*").eq("id",id).single();
+  if(row){ const k=store.db.invoices.findIndex(x=>x.id===id); if(k>=0) store.db.invoices[k]=fromDb("invoices",row); }
+  render();
+}
+
 function renderNav(){
   const nProj=store.all("companies").filter(hasProjection).length;
   const items=[`<a href="#/" class="${route.view==="dashboard"?"active":""}"><span class="ico">◎</span>Dashboard</a>`,
                `<a href="#/projections" class="${route.view==="projections"?"active":""}">
                   <span class="ico">△</span>Projections<span class="count">${nProj||""}</span></a>`,
+               `<a href="#/inbox" class="${route.view==="inbox"?"active":""}"><span class="ico">✉</span>Inbox</a>`,
                `<div class="nav-label">Records</div>`];
   CONFIG.nav.forEach(k=>{
     const d=objDef(k); if(!d) return;
@@ -861,6 +1008,12 @@ function attentionItems(){
     if(d===null||d>CONFIG.attention.staleLeadDays)
       out.push({t:c.name,r:d===null?`${stageOf(c.stage).label} with no activity logged`:`${stageOf(c.stage).label} quiet for ${d} days`,
                 tone:"violet",href:`#/companies/${c.id}`,sort:(d??999)+100});
+  });
+  store.all("invoices").forEach(i=>{
+    if(i.auto&&i.approvalStatus==="pending")
+      out.push({t:`${i.invoiceNo} needs approval`,r:`Auto invoice for ${(store.get("companies",i.companyId)||{}).name||"client"} · sends ${fmtDate(i.date)} once approved`,tone:"amber",href:`#/invoices/${i.id}`,sort:3000});
+    if(i.auto&&i.sendError&&i.approvalStatus!=="sent")
+      out.push({t:`${i.invoiceNo} couldn't be sent`,r:i.sendError,tone:"danger",href:`#/invoices/${i.id}`,sort:3001});
   });
   return out.sort((a,b)=>b.sort-a.sort).slice(0,8);
 }
@@ -1810,6 +1963,8 @@ function viewDetail(o,id){
       <button class="btn btn-sm" onclick="openForm('${o}','${id}')">Edit</button>
       ${o==="invoices"?`<button class="btn btn-sm" id="pdfBtn" onclick="downloadInvoicePdf('${id}')">Download PDF</button>
         <button class="btn btn-sm btn-ghost" onclick="previewInvoice('${id}')">Preview</button>`:""}
+      ${o==="invoices"&&rec.auto&&["pending","held"].includes(rec.approvalStatus)?`<button class="btn btn-sm btn-primary" onclick="approveInvoice('${id}')">Approve to send</button>`:""}
+      ${o==="invoices"&&rec.auto&&["pending","approved"].includes(rec.approvalStatus)?`<button class="btn btn-sm" onclick="approveInvoice('${id}',true)">Hold</button>`:""}
       ${o==="invoices"?(rec.paid
         ?`<button class="btn btn-sm" onclick="togglePaid('${id}')">Mark unpaid</button>`
         :`<button class="btn btn-sm btn-primary" onclick="togglePaid('${id}')">Mark as paid</button>`):""}
