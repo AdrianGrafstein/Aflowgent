@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<meta name="referrer" content="no-referrer">
+<title>Approve invoice · Aflowgent</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Source+Serif+4:opsz,wght@8..60,600;8..60,700&family=Instrument+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+:root{--ink:#05080F;--panel:#0D1422;--line:#1B2436;--line-2:#273350;--text:#ECF0F8;--muted:#939EB5;--muted-2:#5F6B84;
+  --gold:#C9A24B;--done:#3FDDA0;--warn:#F5A524;--bad:#FF6B6B;
+  --display:"Source Serif 4",Georgia,serif;--body:"Instrument Sans",system-ui,-apple-system,sans-serif}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:var(--ink);color:var(--text);font-family:var(--body);font-size:16px;line-height:1.55;
+  display:flex;align-items:center;justify-content:center;padding:32px 16px}
+.card{width:100%;max-width:520px;background:var(--panel);border:1px solid var(--line);border-radius:18px;padding:30px 28px}
+.brand{display:flex;align-items:center;gap:10px;font-family:var(--display);font-weight:700;font-size:20px;margin-bottom:22px;color:var(--text);text-decoration:none}
+.dots{display:flex;gap:5px}.dots i{width:7px;height:7px;border-radius:50%;display:block}
+h1{font-family:var(--display);font-weight:600;font-size:28px;line-height:1.15;margin:0 0 6px;letter-spacing:-.01em}
+.sub{color:var(--muted);margin:0 0 20px}
+dl{display:grid;grid-template-columns:auto 1fr;gap:10px 18px;margin:0 0 24px;padding:18px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+dt{color:var(--muted-2);font-size:14px}dd{margin:0;font-weight:500;text-align:right;overflow-wrap:anywhere}
+.total{font-family:var(--display);font-size:22px;color:var(--gold);font-weight:700}
+button{width:100%;font:600 16px var(--body);padding:15px 18px;border-radius:12px;border:0;background:var(--gold);color:#14120F;cursor:pointer}
+button:disabled{opacity:.55;cursor:default}
+.msg{margin-top:16px;padding:14px 16px;border-radius:12px;border:1px solid var(--line-2);font-size:15px}
+.ok{border-color:rgba(63,221,160,.45);color:var(--done)}.err{border-color:rgba(255,107,107,.45);color:var(--bad)}.warn{border-color:rgba(245,165,36,.45);color:var(--warn)}
+.fine{color:var(--muted-2);font-size:13px;margin-top:18px}
+</style>
+</head>
+<body>
+<main class="card">
+  <a class="brand" href="https://aflowgent.com/"><span class="dots"><i style="background:#8B7BFF"></i><i style="background:#C9A24B"></i><i style="background:#3FDDA0"></i></span>Aflowgent</a>
+  <div id="app"><p class="sub">Loading invoice…</p></div>
+</main>
+<script>
+const SUPABASE_URL = "https://ttunjirntezbvsssnndd.supabase.co";
+const SUPABASE_KEY = "sb_publishable_jJLldw4WDDCBroq15Tw4pg_0ILRlgr9";
+const t = new URLSearchParams(location.search).get("t") || "";
+const app = document.getElementById("app");
+const esc = s => String(s ?? "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const money = v => "$" + Number(v || 0).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const day = d => d ? new Date(d + "T12:00:00Z").toLocaleDateString("en-US", { month: "long", day: "numeric", year: "numeric", timeZone: "UTC" }) : "";
+const rpc = (fn, body) => fetch(`${SUPABASE_URL}/rest/v1/rpc/${fn}`, {
+  method: "POST", headers: { apikey: SUPABASE_KEY, "Content-Type": "application/json" }, body: JSON.stringify(body)
+}).then(r => r.json());
+function fail(msg) { app.innerHTML = `<h1>Can't open this invoice</h1><div class="msg err">${esc(msg)}</div>`; }
+
+async function load() {
+  if (!t) return fail("This link is missing its approval code. Use the button in the approval email.");
+  let p; try { p = await rpc("invoice_approval_preview", { t }); } catch { return fail("Couldn't reach the billing system. Try again in a minute."); }
+  if (!p || !p.ok) return fail(p?.error || p?.message || "This approval link isn't valid.");
+  const to = p.to ? esc(p.to) : `<span style="color:var(--warn)">No billing email yet</span>`;
+  const state = {
+    approved: ["ok", `Already approved by ${esc(p.approved_by)}. It goes out on ${day(p.date)}.`],
+    sending: ["ok", "Sending now."], sent: ["ok", `Sent on ${day(String(p.sent_at || "").slice(0, 10))}.`],
+    held: ["warn", "This invoice is on hold. Approving releases it."], cancelled: ["err", "This invoice was cancelled."],
+  }[p.status];
+  app.innerHTML = `
+    <h1>Approve ${esc(p.invoice_no)}</h1>
+    <p class="sub">${esc(p.company)} · ${esc(p.service_period || "")}</p>
+    <dl>
+      <dt>Amount</dt><dd class="total">${money(p.amount)}</dd>
+      <dt>Invoice date</dt><dd>${day(p.date)}</dd>
+      <dt>Due</dt><dd>${day(p.due)}</dd>
+      <dt>Payment</dt><dd>${esc(p.method || "")}</dd>
+      <dt>Goes to</dt><dd>${to}</dd>
+      <dt>From</dt><dd>sales@aflowgent.com</dd>
+    </dl>
+    ${state && p.status !== "held" ? "" : `<button id="go">Approve and send on ${day(p.date)}</button>`}
+    <div id="out">${state ? `<div class="msg ${state[0]}">${state[1]}</div>` : ""}</div>
+    <p class="fine">Signed in as ${esc(p.approver)} through the emailed link. One approval from sales@ or info@ is enough. The attached PDF in the email is exactly what ${esc(p.company)} receives.</p>`;
+  const go = document.getElementById("go");
+  if (go) go.onclick = async () => {
+    go.disabled = true; go.textContent = "Approving…";
+    let r; try { r = await rpc("invoice_approve", { t }); } catch { r = { ok: false, error: "Couldn't reach the billing system. Try again." }; }
+    document.getElementById("out").innerHTML = `<div class="msg ${r.ok ? "ok" : "err"}">${esc(r.ok ? r.message : r.error)}</div>`;
+    if (r.ok) go.remove(); else { go.disabled = false; go.textContent = "Try again"; }
+  };
+}
+load();
+</script>
+</body>
+</html>
