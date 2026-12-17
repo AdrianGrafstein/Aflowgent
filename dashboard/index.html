@@ -367,9 +367,9 @@ const CONFIG = {
      client = mint (same idea). A client still paying us is "active". */
   subStages:{
     lead:[
-      { key:"unqualified", label:"Unqualified",        color:"#8E7CC3" },
-      { key:"qualified",   label:"Qualified",          color:"#AD9FD8" },
-      { key:"dormant",     label:"Dormant",            color:"#CEC5EA" }
+      { key:"unqualified", label:"Lead - Unqualified", color:"#8E7CC3" },
+      { key:"qualified",   label:"Lead - Qualified",   color:"#AD9FD8" },
+      { key:"dormant",     label:"Lead - Dormant",     color:"#CEC5EA" }
     ],
     proposal:[
       { key:"active",      label:"Proposal - Active",  color:"#EECB85" },
@@ -805,11 +805,10 @@ function stageBadge(k){ const s=stageOf(k); return `<span class="badge badge-${s
 const subStagesFor=st=>(CONFIG.subStages||{})[st]||[];
 const subOf=(st,k)=>k?subStagesFor(st).find(s=>s.key===k):null;
 function hexA(h,a){ const n=parseInt(h.slice(1),16); return `rgba(${n>>16},${(n>>8)&255},${n&255},${a})`; }
-/* Stage + sub-status pills. A labelled lead shows only its lead type (its purple
-   shade already says "lead"); everything else shows the stage, then the sub-status. */
+/* One pill per company: once a sub-status is set it replaces the stage pill
+   (its label already names the stage, e.g. "Lead - Dormant"); otherwise the stage. */
 function stageWithSub(st,k){
-  if(st==="lead"&&subOf(st,k)) return subBadge(st,k).trim();
-  return stageBadge(st)+subBadge(st,k);
+  return subOf(st,k) ? subBadge(st,k).trim() : stageBadge(st);
 }
 /* the sub-status pill shown next to the stage; nothing when unset or not valid for the stage */
 function subBadge(st,k){ const s=subOf(st,k); if(!s) return "";
