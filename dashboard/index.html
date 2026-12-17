@@ -361,6 +361,26 @@ const CONFIG = {
     { key:"dormant",  label:"Dormant",          tone:"dim",    rank:0 }
   ],
 
+  /* Status inside a stage (companies.sub_stage). Only these stages have one; the
+     main stage above is unchanged. Colours are shades of the stage's own colour:
+     lead = violet getting lighter, proposal = amber (active lighter, dormant darker),
+     client = mint (same idea). A client still paying us is "active". */
+  subStages:{
+    lead:[
+      { key:"unqualified", label:"Unqualified",        color:"#8E7CC3" },
+      { key:"qualified",   label:"Qualified",          color:"#AD9FD8" },
+      { key:"dormant",     label:"Dormant",            color:"#CEC5EA" }
+    ],
+    proposal:[
+      { key:"active",      label:"Proposal - Active",  color:"#EECB85" },
+      { key:"dormant",     label:"Proposal - Dormant", color:"#A57720" }
+    ],
+    active:[
+      { key:"active",      label:"Client - Active",    color:"#A9DFC0" },
+      { key:"dormant",     label:"Client - Dormant",   color:"#4C976C" }
+    ]
+  },
+
   lists:{
     projStatus:["In development","Live / delivered","Paused","Cancelled"],
     expenseCats:["Software & tools","Hosting & domains","Marketing","Hardware","Contractors","Travel","Other"],
@@ -383,6 +403,7 @@ const CONFIG = {
       fields:[
         {key:"name",       label:"Company name", type:"text", required:true, full:true},
         {key:"stage",      label:"Pipeline stage", type:"select", stage:true},
+        {key:"subStage",   label:"Status within stage", type:"substage"},
         {key:"industry",   label:"Industry / business type", type:"datalist"},
         {key:"status",     label:"Status", type:"text"},
         {key:"nextStep",   label:"Next step", type:"text"},
@@ -529,7 +550,8 @@ let sb = null, sessionEmail = "";
 const KEY_TO_DB = {
   companies:{monthlyFee:"monthly_fee", clientSince:"client_since", nextStep:"next_step",
              projUpfront:"proj_upfront", projMonthly:"proj_monthly",
-             expectedClose:"expected_close", billingEmail:"billing_email", autoBilling:"auto_billing"},
+             expectedClose:"expected_close", billingEmail:"billing_email", autoBilling:"auto_billing",
+             subStage:"sub_stage"},
   contacts:{companyId:"company_id"},
   projects:{companyId:"company_id", startDate:"start_date", dueDate:"due_date",
             upfrontPrice:"upfront_price", monthlyPrice:"monthly_price", splitLg:"split_lg"},
@@ -771,6 +793,12 @@ function invoiceSplit(inv){
 const signed = v => `<span class="num" style="color:${v<0?"var(--danger)":"inherit"}">${fmtMoney(v)||"$0"}</span>`;
 
 function stageBadge(k){ const s=stageOf(k); return `<span class="badge badge-${s.tone}"><i></i>${esc(s.label)}</span>`; }
+const subStagesFor=st=>(CONFIG.subStages||{})[st]||[];
+const subOf=(st,k)=>k?subStagesFor(st).find(s=>s.key===k):null;
+function hexA(h,a){ const n=parseInt(h.slice(1),16); return `rgba(${n>>16},${(n>>8)&255},${n&255},${a})`; }
+/* the sub-status pill shown next to the stage; nothing when unset or not valid for the stage */
+function subBadge(st,k){ const s=subOf(st,k); if(!s) return "";
+  return ` <span class="badge" style="color:${s.color};background:${hexA(s.color,.14)};border-color:${hexA(s.color,.34)}"><i></i>${esc(s.label)}</span>`; }
 function toneColor(t){ return {violet:"var(--violet)",amber:"var(--amber)",steel:"#8FA8C8",mint:"var(--mint)",gold:"var(--gold)",dim:"var(--surface-3)"}[t]||"var(--surface-3)"; }
 function actTone(kind){
   if(kind==="Payment") return "mint";
@@ -787,7 +815,8 @@ function cellValue(o,rec,key){
     return bits.length?`<span class="dim">${esc(bits.join(" · "))}</span>`:`<span class="dim">—</span>`;
   }
   const v=rec[key];
-  if(f&&f.stage) return stageBadge(v);
+  if(f&&f.stage) return stageBadge(v)+subBadge(v,rec.subStage);
+  if(f&&f.type==="substage") return subOf(rec.stage,v)?subBadge(rec.stage,v).trim():`<span class="dim">—</span>`;
   if(key===def.titleField) return `<span class="strong">${esc(v||"(untitled)")}</span>`;
   if(f&&f.type==="relation"){
     const r=store.get(f.rel,v); return r?esc(titleOf(f.rel,r)):`<span class="dim">—</span>`;
@@ -1473,7 +1502,7 @@ function viewProjections(){
     </tr></thead><tbody>
       ${rows.map(c=>`<tr onclick="go('#/companies/${c.id}')">
         <td><span class="strong">${esc(c.name)}</span></td>
-        <td>${stageBadge(c.stage)}</td>
+        <td>${stageBadge(c.stage)}${subBadge(c.stage,c.subStage)}</td>
         <td><span class="num dim">${confOf(c)}%${c.confidence?"":" <span style='opacity:.6'>(default)</span>"}</span></td>
         <td><span class="num">${c.projUpfront?fmtMoney(c.projUpfront):"—"}</span></td>
         <td><span class="num">${c.projMonthly?fmtMoney(c.projMonthly):"—"}</span></td>
@@ -1939,7 +1968,7 @@ function viewDetail(o,id){
   }
 
   const metaCells=[];
-  if(d.fields.some(f=>f.stage)) metaCells.push(`<div><div class="k">Stage</div>${stageBadge(rec.stage)}</div>`);
+  if(d.fields.some(f=>f.stage)) metaCells.push(`<div><div class="k">Stage</div>${stageBadge(rec.stage)}${subBadge(rec.stage,rec.subStage)}</div>`);
   if(o==="projects"){ metaCells.push(`<div><div class="k">Status</div><div>${esc(rec.status||"—")}</div></div>`);
     metaCells.push(`<div><div class="k">Distribution split</div><div class="num">LG ${splitLgOf(rec)}% · AG ${100-splitLgOf(rec)}%</div></div>`); }
   if(o==="invoices"){ const sp=invoiceSplit(rec), pr=store.get("projects",rec.projectId);
@@ -2035,6 +2064,9 @@ function fieldHtml(o,f,val){
   if(f.stage){
     input=`<select data-k="${f.key}">${CONFIG.stages.map(s=>
       `<option value="${s.key}" ${val===s.key?"selected":""}>${esc(s.label)}</option>`).join("")}</select>`;
+  } else if(f.type==="substage"){
+    /* options depend on the stage picked above; filled by bindSubStage() */
+    input=`<select data-k="${f.key}" data-val="${esc(val||"")}"></select>`;
   } else if(f.type==="select"){
     input=`<select data-k="${f.key}"><option value="">—</option>${listOf(f).map(op=>
       `<option value="${esc(op)}" ${val===op?"selected":""}>${esc(op)}</option>`).join("")}</select>`;
@@ -2059,7 +2091,19 @@ function fieldHtml(o,f,val){
     <div class="err">Required</div></div>`;
 }
 
+function bindSubStage(){
+  const st=document.querySelector('[data-field="stage"] [data-k]'), sub=document.querySelector('[data-field="subStage"] [data-k]');
+  if(!st||!sub) return;
+  const fill=()=>{
+    const opts=subStagesFor(st.value), cur=sub.dataset.val||"";
+    sub.innerHTML=`<option value="">—</option>`+opts.map(s=>`<option value="${s.key}" ${s.key===cur?"selected":""}>${esc(s.label)}</option>`).join("");
+    sub.disabled=!opts.length; sub.closest(".field").style.opacity=opts.length?"":".45";
+  };
+  st.addEventListener("change",()=>{ sub.dataset.val=""; fill(); });
+  fill();
+}
 function openForm(o,id,preset){
+  setTimeout(bindSubStage,0);
   const d=objDef(o), rec=id?store.get(o,id):(preset||{});
   if(!id&&!rec.date&&d.fields.some(f=>f.key==="date"))
     rec.date=todayISO();
