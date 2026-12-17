@@ -805,6 +805,12 @@ function stageBadge(k){ const s=stageOf(k); return `<span class="badge badge-${s
 const subStagesFor=st=>(CONFIG.subStages||{})[st]||[];
 const subOf=(st,k)=>k?subStagesFor(st).find(s=>s.key===k):null;
 function hexA(h,a){ const n=parseInt(h.slice(1),16); return `rgba(${n>>16},${(n>>8)&255},${n&255},${a})`; }
+/* Stage + sub-status pills. A labelled lead shows only its lead type (its purple
+   shade already says "lead"); everything else shows the stage, then the sub-status. */
+function stageWithSub(st,k){
+  if(st==="lead"&&subOf(st,k)) return subBadge(st,k).trim();
+  return stageBadge(st)+subBadge(st,k);
+}
 /* the sub-status pill shown next to the stage; nothing when unset or not valid for the stage */
 function subBadge(st,k){ const s=subOf(st,k); if(!s) return "";
   return ` <span class="badge" style="color:${s.color};background:${hexA(s.color,.14)};border-color:${hexA(s.color,.34)}"><i></i>${esc(s.label)}</span>`; }
@@ -824,7 +830,7 @@ function cellValue(o,rec,key){
     return bits.length?`<span class="dim">${esc(bits.join(" · "))}</span>`:`<span class="dim">—</span>`;
   }
   const v=rec[key];
-  if(f&&f.stage) return stageBadge(v)+subBadge(v,rec.subStage);
+  if(f&&f.stage) return stageWithSub(v,rec.subStage);
   if(o==="companies"&&key==="projUpfront"){ const u=upfrontOf(rec);
     return (u===""||u==null)?`<span class="dim">—</span>`:`<span class="num">${fmtMoney(u)}</span>`; }
   if(f&&f.type==="substage") return subOf(rec.stage,v)?subBadge(rec.stage,v).trim():`<span class="dim">—</span>`;
@@ -1513,7 +1519,7 @@ function viewProjections(){
     </tr></thead><tbody>
       ${rows.map(c=>`<tr onclick="go('#/companies/${c.id}')">
         <td><span class="strong">${esc(c.name)}</span></td>
-        <td>${stageBadge(c.stage)}${subBadge(c.stage,c.subStage)}</td>
+        <td>${stageWithSub(c.stage,c.subStage)}</td>
         <td><span class="num dim">${confOf(c)}%${c.confidence?"":" <span style='opacity:.6'>(default)</span>"}</span></td>
         <td><span class="num">${c.projUpfront?fmtMoney(c.projUpfront):"—"}</span></td>
         <td><span class="num">${c.monthlyFee?fmtMoney(c.monthlyFee):"—"}</span></td>
@@ -1979,7 +1985,7 @@ function viewDetail(o,id){
   }
 
   const metaCells=[];
-  if(d.fields.some(f=>f.stage)) metaCells.push(`<div><div class="k">Stage</div>${stageBadge(rec.stage)}${subBadge(rec.stage,rec.subStage)}</div>`);
+  if(d.fields.some(f=>f.stage)) metaCells.push(`<div><div class="k">Stage</div>${stageWithSub(rec.stage,rec.subStage)}</div>`);
   if(o==="projects"){ metaCells.push(`<div><div class="k">Status</div><div>${esc(rec.status||"—")}</div></div>`);
     metaCells.push(`<div><div class="k">Distribution split</div><div class="num">LG ${splitLgOf(rec)}% · AG ${100-splitLgOf(rec)}%</div></div>`); }
   if(o==="invoices"){ const sp=invoiceSplit(rec), pr=store.get("projects",rec.projectId);
