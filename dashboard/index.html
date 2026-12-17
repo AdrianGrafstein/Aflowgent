@@ -414,8 +414,7 @@ const CONFIG = {
         {key:"autoBilling", label:"Auto-bill monthly", type:"bool"},
         {key:"clientSince",label:"Client since", type:"date"},
         {key:"source",     label:"How we found them", type:"text"},
-        {key:"projUpfront",label:"Projected upfront ($)", type:"money"},
-        {key:"projMonthly",label:"Projected monthly ($)", type:"money"},
+        {key:"projUpfront",label:"Upfront fee ($)", type:"money", hint:"Lead/proposal: expected upfront. Client: what they paid upfront"},
         {key:"confidence", label:"Confidence", type:"select", list:"confidence"},
         {key:"expectedClose", label:"Expected close", type:"date"},
         {key:"notes",      label:"Notes", type:"textarea", full:true}
@@ -792,6 +791,16 @@ function invoiceSplit(inv){
 }
 const signed = v => `<span class="num" style="color:${v<0?"var(--danger)":"inherit"}">${fmtMoney(v)||"$0"}</span>`;
 
+/* Upfront fee: for an active client, what they actually paid upfront (paid
+   invoices that aren't the monthly retainer); falls back to the figure saved on
+   the company. For leads/proposals it's the expected upfront as entered. */
+function upfrontOf(c){
+  if(c.stage==="active"){
+    const paid=store.all("invoices").filter(i=>i.companyId===c.id&&i.paid&&!/monthly/i.test(`${i.engagement||""} ${i.name||""}`));
+    if(paid.length) return paid.reduce((t,i)=>t+(Number(i.amount)||0),0);
+  }
+  return c.projUpfront;
+}
 function stageBadge(k){ const s=stageOf(k); return `<span class="badge badge-${s.tone}"><i></i>${esc(s.label)}</span>`; }
 const subStagesFor=st=>(CONFIG.subStages||{})[st]||[];
 const subOf=(st,k)=>k?subStagesFor(st).find(s=>s.key===k):null;
@@ -816,6 +825,8 @@ function cellValue(o,rec,key){
   }
   const v=rec[key];
   if(f&&f.stage) return stageBadge(v)+subBadge(v,rec.subStage);
+  if(o==="companies"&&key==="projUpfront"){ const u=upfrontOf(rec);
+    return (u===""||u==null)?`<span class="dim">—</span>`:`<span class="num">${fmtMoney(u)}</span>`; }
   if(f&&f.type==="substage") return subOf(rec.stage,v)?subBadge(rec.stage,v).trim():`<span class="dim">—</span>`;
   if(key===def.titleField) return `<span class="strong">${esc(v||"(untitled)")}</span>`;
   if(f&&f.type==="relation"){
@@ -1318,15 +1329,15 @@ const PIPE_STAGES = ["lead","proposal","pending","building"];
 const CONF_DEFAULT = {lead:20, proposal:60, pending:75, building:85};
 
 const hasProjection = c => PIPE_STAGES.includes(c.stage) &&
-  ((Number(c.projUpfront)||0) > 0 || (Number(c.projMonthly)||0) > 0);
+  ((Number(c.projUpfront)||0) > 0 || (Number(c.monthlyFee)||0) > 0);
 const confOf = c => c.confidence ? Number(String(c.confidence).replace("%",""))
                                  : (CONF_DEFAULT[c.stage] ?? 50);
-const firstYear = c => (Number(c.projUpfront)||0) + (Number(c.projMonthly)||0)*12;
+const firstYear = c => (Number(c.projUpfront)||0) + (Number(c.monthlyFee)||0)*12;
 /* What actually lands inside the next 12 calendar months — a deal closing in
    month 4 only bills 8 months of retainer before the window ends. This is what
    the chart plots, so every number on this page ties to the same maths. */
 const windowValue = c => (Number(c.projUpfront)||0)
-  + (Number(c.projMonthly)||0) * (12 - closeOffset(c));
+  + (Number(c.monthlyFee)||0) * (12 - closeOffset(c));
 
 /* Which of the next 12 months does this deal land in? */
 function closeOffset(c){
@@ -1351,7 +1362,7 @@ function cumulative(list, weighted){
     list.forEach(c=>{
       const off=closeOffset(c); if(off>m) return;
       const w = weighted ? confOf(c)/100 : 1;
-      t += ((Number(c.projUpfront)||0) + (Number(c.projMonthly)||0)*(m-off+1)) * w;
+      t += ((Number(c.projUpfront)||0) + (Number(c.monthlyFee)||0)*(m-off+1)) * w;
     });
     out.push(Math.round(t));
   }
@@ -1451,7 +1462,7 @@ function viewProjections(){
   const missing=cos.filter(c=>c.stage==="proposal" && !hasProjection(c));
 
   const upfront=sum(deals,"projUpfront");
-  const monthly=sum(deals,"projMonthly");
+  const monthly=sum(deals,"monthlyFee");
   const yr1=deals.reduce((s,c)=>s+windowValue(c),0);
   const yr1w=deals.reduce((s,c)=>s+windowValue(c)*confOf(c)/100,0);
   const currentMRR=sum(cos.filter(c=>c.stage==="active"),"monthlyFee");
@@ -1505,7 +1516,7 @@ function viewProjections(){
         <td>${stageBadge(c.stage)}${subBadge(c.stage,c.subStage)}</td>
         <td><span class="num dim">${confOf(c)}%${c.confidence?"":" <span style='opacity:.6'>(default)</span>"}</span></td>
         <td><span class="num">${c.projUpfront?fmtMoney(c.projUpfront):"—"}</span></td>
-        <td><span class="num">${c.projMonthly?fmtMoney(c.projMonthly):"—"}</span></td>
+        <td><span class="num">${c.monthlyFee?fmtMoney(c.monthlyFee):"—"}</span></td>
         <td><span class="num dim">${c.expectedClose?fmtDate(c.expectedClose):"—"}</span></td>
         <td><span class="num" style="color:var(--gold)">${fmtMoney(windowValue(c))}</span></td>
       </tr>`).join("")}
